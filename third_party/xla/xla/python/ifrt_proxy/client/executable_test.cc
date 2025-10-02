@@ -57,9 +57,12 @@
 
 using ::testing::_;
 using ::testing::ElementsAre;
+using ::testing::Eq;
 using ::testing::Pointee;
+using ::testing::Property;
 using ::testing::Return;
 using ::testing::SizeIs;
+using ::testing::status::IsOkAndHolds;
 using ::tsl::proto_testing::EquivToProto;
 using ::tsl::proto_testing::Partially;
 using ::tsl::protobuf::TextFormat;
@@ -179,6 +182,76 @@ TEST_F(LoadedExecutableTest, Metadata) {
             xla::LayoutUtil::MakeDescendingLayout(/*num_dims=*/2));
   EXPECT_THAT(executable.GetOutputMemoryKinds(),
               absl_testing::IsOkAndHolds(ElementsAre(ElementsAre("foo"))));
+}
+
+TEST_F(LoadedExecutableTest, MpmdMetadata) {
+  IfrtResponse response;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        loaded_executable_metadata_response {
+          mpmd_addressable_devices {
+            mpmd_addressable_devices {
+              key: "mesh1"
+              value { device_ids: [ 1, 2 ] }
+            }
+            mpmd_addressable_devices {
+              key: "mesh2"
+              value { device_ids: [ 3 ] }
+            }
+          }
+          mpmd_compiled_memory_stats {
+            compiled_memory_stats {
+              key: "mesh1"
+              value { generated_code_size_in_bytes: 1024 }
+            }
+            compiled_memory_stats {
+              key: "mesh2"
+              value { generated_code_size_in_bytes: 2048 }
+            }
+          }
+        }
+      )pb",
+      &response));
+
+  EXPECT_CALL(*session_, Enqueue(Pointee(Partially(EquivToProto(
+                             R"pb(loaded_executable_metadata_request {
+                                    loaded_executable_handle: 1234
+                                  })pb")))))
+      .WillOnce(MockClientSessionReturnResponse(response));
+
+  MockClient client;
+  MockDevice device1, device2, device3;
+  ON_CALL(device1, Id()).WillByDefault(Return(DeviceId(1)));
+  ON_CALL(device2, Id()).WillByDefault(Return(DeviceId(2)));
+  ON_CALL(device3, Id()).WillByDefault(Return(DeviceId(3)));
+
+  std::vector<xla::ifrt::Device*> addressable_devices = {&device1, &device2,
+                                                         &device3};
+
+  LoadedExecutable executable(
+      &client, rpc_helper_, /*handle=*/1234, /*name=*/"foo",
+      /*num_devices=*/3, /*devices=*/{},
+      /*addressable_devices=*/addressable_devices,
+      /*fingerprint=*/"fingerprint",
+      /*ready_future=*/tsl::Future<>(absl::OkStatus()),
+      /*loaded_host_callbacks=*/{}, /*loaded_host_callback_handles=*/{});
+
+  // Check MPMD Addressable Devices
+  TF_ASSERT_OK_AND_ASSIGN(auto mpmd_devices,
+                          executable.GetMpmdAddressableDevices());
+  EXPECT_THAT(mpmd_devices, SizeIs(2));
+  EXPECT_THAT(mpmd_devices["mesh1"],
+              ElementsAre(Property(&xla::ifrt::Device::Id, Eq(DeviceId(1))),
+                          Property(&xla::ifrt::Device::Id, Eq(DeviceId(2)))));
+  EXPECT_THAT(mpmd_devices["mesh2"],
+              ElementsAre(Property(&xla::ifrt::Device::Id, Eq(DeviceId(3)))));
+
+  // Check MPMD Compiled Memory Stats
+  TF_ASSERT_OK_AND_ASSIGN(auto mpmd_stats,
+                          executable.GetMpmdCompiledMemoryStats());
+  EXPECT_THAT(mpmd_stats, SizeIs(2));
+  EXPECT_EQ(mpmd_stats["mesh1"].generated_code_size_in_bytes, 1024);
+  EXPECT_EQ(mpmd_stats["mesh2"].generated_code_size_in_bytes, 2048);
 }
 
 TEST_F(LoadedExecutableTest, Execute) {
@@ -357,6 +430,65 @@ TEST_F(LoadedExecutableTest, Execute) {
                 ->GetHandleUnknownIfBeingDonated()
                 ->handle,
             execute_req.result_array_handle()[1]);
+}
+
+TEST_F(LoadedExecutableTest, MpmdCostAnalysis) {
+  IfrtResponse response;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        loaded_executable_mpmd_cost_analysis_response {
+          attributes {
+            attributes {
+              key: "mesh1"
+              value {
+                attributes {
+                  key: "cost_a"
+                  value { float_value: 1.23 }
+                }
+              }
+            }
+            attributes {
+              key: "mesh2"
+              value {
+                attributes {
+                  key: "cost_b"
+                  value { int64_value: 456 }
+                }
+              }
+            }
+          }
+        }
+      )pb",
+      &response));
+
+  EXPECT_CALL(*session_, Enqueue(Pointee(Partially(EquivToProto(
+                             R"pb(loaded_executable_mpmd_cost_analysis_request {
+                                    loaded_executable_handle: 1234
+                                  })pb")))))
+      .WillOnce(MockClientSessionReturnResponse(response));
+
+  MockClient client;
+  LoadedExecutable executable(
+      &client, rpc_helper_, /*handle=*/1234, /*name=*/"foo",
+      /*num_devices=*/0, /*devices=*/{},
+      /*addressable_devices=*/{},
+      /*fingerprint=*/"fingerprint",
+      /*ready_future=*/tsl::Future<>(absl::OkStatus()),
+      /*loaded_host_callbacks=*/{}, /*loaded_host_callback_handles=*/{});
+
+  TF_ASSERT_OK_AND_ASSIGN(auto cost_analysis, executable.GetMpmdCostAnalysis());
+
+  ASSERT_THAT(cost_analysis, SizeIs(2));
+
+  // Check mesh1
+  ASSERT_TRUE(cost_analysis.contains("mesh1"));
+  const auto& mesh1_attrs = cost_analysis.at("mesh1");
+  EXPECT_THAT(mesh1_attrs.Get<float>("cost_a"), IsOkAndHolds(Eq(1.23f)));
+
+  // Check mesh2
+  ASSERT_TRUE(cost_analysis.contains("mesh2"));
+  const auto& mesh2_attrs = cost_analysis.at("mesh2");
+  EXPECT_THAT(mesh2_attrs.Get<int64_t>("cost_b"), IsOkAndHolds(Eq(456)));
 }
 
 }  // namespace

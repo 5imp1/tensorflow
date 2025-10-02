@@ -61,6 +61,18 @@ enum {
   // GetHumanReadableProgramText in Executable.
   kLoadedExecutableGetHumanReadableProgramText = 19,
 
+  // kLoadedExecutableGetMpmdAddressableDevices implements
+  // GetMpmdAddressableDevices in Executable.
+  kLoadedExecutableGetMpmdAddressableDevices = 20,
+
+  // kLoadedExecutableGetMpmdCompiledMemoryStats implements
+  // GetMpmdCompiledMemoryStats in Executable.
+  kLoadedExecutableGetMpmdCompiledMemoryStats = 21,
+
+  // kLoadedExecutableGetMpmdCostAnalysis implements GetMpmdCostAnalysis in
+  // Executable.
+  kLoadedExecutableGetMpmdCostAnalysis = 22,
+
   // kSentiel is used to derive kCurrent below. Keep this as the last value of
   // the enum.
   kSentiel,

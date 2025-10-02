@@ -44,6 +44,7 @@
 #include "xla/python/ifrt/device_list.h"
 #include "xla/python/ifrt/executable.h"
 #include "xla/python/ifrt/host_callback.h"
+#include "xla/python/ifrt/mpmd_executable.h"
 #include "xla/python/ifrt/user_context.h"
 #include "xla/python/ifrt_proxy/client/rpc_helper.h"
 #include "xla/tsl/concurrency/future.h"
@@ -55,7 +56,8 @@ namespace ifrt {
 namespace proxy {
 
 class LoadedExecutable final
-    : public llvm::RTTIExtends<LoadedExecutable, xla::ifrt::LoadedExecutable> {
+    : public llvm::RTTIExtends<LoadedExecutable,
+                               xla::ifrt::MpmdLoadedExecutable> {
  public:
   LoadedExecutable(xla::ifrt::Client* client,
                    std::shared_ptr<RpcHelper> rpc_helper, uint64_t handle,
@@ -114,6 +116,17 @@ class LoadedExecutable final
   const DeviceListRef& devices() const override;
   absl::Span<xla::ifrt::Device* const> addressable_devices() const override;
 
+  absl::StatusOr<
+      absl::flat_hash_map<std::string, absl::Span<xla::ifrt::Device* const>>>
+  GetMpmdAddressableDevices() const override;
+  absl::StatusOr<absl::flat_hash_map<std::string, xla::CompiledMemoryStats>>
+  GetMpmdCompiledMemoryStats() const override;
+  absl::StatusOr<absl::flat_hash_map<
+      std::string, std::vector<std::shared_ptr<xla::HloModule>>>>
+  GetMpmdHloModules() const override;
+  absl::StatusOr<absl::flat_hash_map<std::string, xla::ifrt::AttributeMap>>
+  GetMpmdCostAnalysis() const override;
+
   static char ID;  // NOLINT
 
  private:
@@ -138,6 +151,13 @@ class LoadedExecutable final
     std::optional<absl::flat_hash_set<int>> donatable_input_indices_set;
 
     absl::StatusOr<CompiledMemoryStats> compiled_memory_stats;
+
+    absl::StatusOr<
+        absl::flat_hash_map<std::string, std::vector<xla::ifrt::Device*>>>
+        mpmd_addressable_devices;
+
+    absl::StatusOr<absl::flat_hash_map<std::string, CompiledMemoryStats>>
+        mpmd_compiled_memory_stats;
 
     int64_t size_of_generated_code_in_bytes;
   };
@@ -167,6 +187,9 @@ class LoadedExecutable final
   mutable absl::Mutex cost_analysis_mu_;
   mutable std::optional<absl::StatusOr<xla::ifrt::AttributeMap>>
       cost_analysis_response_ ABSL_GUARDED_BY(cost_analysis_mu_);
+  mutable std::optional<
+      absl::StatusOr<absl::flat_hash_map<std::string, xla::ifrt::AttributeMap>>>
+      mpmd_cost_analysis_response_ ABSL_GUARDED_BY(cost_analysis_mu_);
 
   // The cached value of `GetHumanReadableProgramText()`. The value is obtained
   // from the proxy-server the first time that the user invokes

@@ -382,10 +382,10 @@ LoadedExecutable::LoadedExecutable(
   auto req = std::make_unique<LoadedExecutableMetadataRequest>();
   req->set_loaded_executable_handle(handle_);
 
-  auto on_done = [promise = std::move(promise)](
-                     absl::StatusOr<
-                         std::shared_ptr<LoadedExecutableMetadataResponse>>
-                         response) mutable {
+  auto on_done = [promise = std::move(promise),
+                  this](absl::StatusOr<
+                        std::shared_ptr<LoadedExecutableMetadataResponse>>
+                            response) mutable {
     if (!response.ok()) {
       LOG(ERROR) << "LoadedExecutableMetadata: Got " << response.status();
       promise.Set(response.status());
@@ -446,6 +446,76 @@ LoadedExecutable::LoadedExecutable(
     } else {
       info->compiled_memory_stats = absl::UnimplementedError(
           "IFRT Proxy server did not return compiled memory stats");
+    }
+
+    if (response.value()->has_mpmd_addressable_devices()) {
+      absl::flat_hash_map<int, xla::ifrt::Device*> device_id_map;
+      for (xla::ifrt::Device* device : addressable_devices_) {
+        device_id_map[device->Id().value()] = device;
+      }
+      absl::flat_hash_map<std::string, std::vector<xla::ifrt::Device*>>
+          mpmd_addressable_devices_map;
+
+      bool all_device_lookups_valid = true;
+      for (const auto& [name, devices_proto] :
+           response.value()
+               ->mpmd_addressable_devices()
+               .mpmd_addressable_devices()) {
+        std::vector<xla::ifrt::Device*> current_devices;
+        current_devices.reserve(devices_proto.device_ids_size());
+        bool current_device_lookup_ok = true;
+
+        for (const auto& device_id : devices_proto.device_ids()) {
+          auto it = device_id_map.find(device_id);
+          if (it != device_id_map.end()) {
+            current_devices.push_back(it->second);
+          } else {
+            LOG(ERROR) << "Device ID " << device_id << " in mesh '" << name
+                       << "' not found in client's addressable devices.";
+            info->mpmd_addressable_devices = absl::NotFoundError(
+                absl::StrCat("Device ID ", device_id, " in mesh '", name,
+                             "' not found in client's addressable devices."));
+            current_device_lookup_ok = false;
+            break;
+          }
+        }
+
+        if (!current_device_lookup_ok) {
+          all_device_lookups_valid = false;
+          break;
+        }
+
+        mpmd_addressable_devices_map[name] = std::move(current_devices);
+      }
+
+      if (all_device_lookups_valid) {
+        info->mpmd_addressable_devices =
+            std::move(mpmd_addressable_devices_map);
+      }
+    } else if (response.value()->has_mpmd_addressable_devices_error()) {
+      info->mpmd_addressable_devices = tsl::StatusFromProto(
+          response.value()->mpmd_addressable_devices_error());
+    } else {
+      info->mpmd_addressable_devices = absl::UnimplementedError(
+          "IFRT Proxy server did not return mpmd addressable devices");
+    }
+
+    if (response.value()->has_mpmd_compiled_memory_stats()) {
+      absl::flat_hash_map<std::string, xla::CompiledMemoryStats>
+          mpmd_compiled_memory_stats;
+      for (const auto& [name, stats_proto] : response.value()
+                                                 ->mpmd_compiled_memory_stats()
+                                                 .compiled_memory_stats()) {
+        mpmd_compiled_memory_stats[name] =
+            xla::CompiledMemoryStats::FromProto(stats_proto);
+      }
+      info->mpmd_compiled_memory_stats = std::move(mpmd_compiled_memory_stats);
+    } else if (response.value()->has_mpmd_compiled_memory_stats_error()) {
+      info->mpmd_compiled_memory_stats = tsl::StatusFromProto(
+          response.value()->mpmd_compiled_memory_stats_error());
+    } else {
+      info->mpmd_compiled_memory_stats = absl::UnimplementedError(
+          "IFRT Proxy server did not return mpmd compiled memory stats");
     }
 
     info->size_of_generated_code_in_bytes =
@@ -844,6 +914,106 @@ const DeviceListRef& LoadedExecutable::devices() const { return devices_; }
 absl::Span<xla::ifrt::Device* const> LoadedExecutable::addressable_devices()
     const {
   return addressable_devices_;
+}
+
+absl::StatusOr<
+    absl::flat_hash_map<std::string, absl::Span<xla::ifrt::Device* const>>>
+LoadedExecutable::GetMpmdAddressableDevices() const {
+  if (rpc_helper_->protocol_version() <
+      protocol_version::kLoadedExecutableGetMpmdAddressableDevices) {
+    return absl::UnimplementedError(
+        "LoadedExecutable::GetMpmdAddressableDevices() is unimplemented by "
+        "IFRT proxy");
+  }
+  auto info = metadata_future_.Await();
+  if (!info.ok()) {
+    return info.status();
+  }
+
+  const absl::flat_hash_map<std::string, std::vector<xla::ifrt::Device*>>&
+      devices_map_with_vectors = (*info)->mpmd_addressable_devices.value();
+  absl::flat_hash_map<std::string, absl::Span<xla::ifrt::Device* const>>
+      devices_map_with_spans;
+  devices_map_with_spans.reserve(devices_map_with_vectors.size());
+  for (const auto& [mesh_name, device_vector] : devices_map_with_vectors) {
+    devices_map_with_spans[mesh_name] = absl::MakeConstSpan(device_vector);
+  }
+
+  return devices_map_with_spans;
+}
+
+absl::StatusOr<absl::flat_hash_map<std::string, xla::CompiledMemoryStats>>
+LoadedExecutable::GetMpmdCompiledMemoryStats() const {
+  if (rpc_helper_->protocol_version() <
+      protocol_version::kLoadedExecutableGetMpmdCompiledMemoryStats) {
+    return absl::UnimplementedError(
+        "LoadedExecutable::GetMpmdCompiledMemoryStats() is unimplemented by "
+        "IFRT proxy");
+  }
+  auto info = metadata_future_.Await();
+  if (!info.ok()) {
+    return info.status();
+  }
+  return (*info)->mpmd_compiled_memory_stats;
+}
+
+absl::StatusOr<absl::flat_hash_map<
+    std::string, std::vector<std::shared_ptr<xla::HloModule>>>>
+LoadedExecutable::GetMpmdHloModules() const {
+  return absl::UnimplementedError(
+      "IFRT service does not support LoadedExecutable::GetMpmdHloModules() "
+      "since HloModule does not provide stable serialization");
+}
+
+absl::StatusOr<absl::flat_hash_map<std::string, xla::ifrt::AttributeMap>>
+LoadedExecutable::GetMpmdCostAnalysis() const {
+  if (rpc_helper_->protocol_version() <
+      protocol_version::kLoadedExecutableGetMpmdCostAnalysis) {
+    return absl::UnimplementedError(
+        "LoadedExecutable::GetMpmdCostAnalysis() is unimplemented by IFRT "
+        "proxy");
+  }
+  absl::MutexLock l(cost_analysis_mu_);
+  if (!mpmd_cost_analysis_response_.has_value()) {
+    auto req = std::make_unique<LoadedExecutableMpmdCostAnalysisRequest>();
+    req->set_loaded_executable_handle(handle_);
+
+    absl::StatusOr<std::shared_ptr<LoadedExecutableMpmdCostAnalysisResponse>>
+        response = rpc_helper_->LoadedExecutableMpmdCostAnalysis(std::move(req))
+                       .Await();
+
+    if (!response.ok()) {
+      // Connection-related error, so log the error.
+      LOG(ERROR) << "LoadedExecutableMpmdCostAnalysis: Got "
+                 << response.status();
+      mpmd_cost_analysis_response_ = response.status();
+    }
+    if (response.ok() && response.value()->has_attributes()) {
+      absl::flat_hash_map<std::string, xla::ifrt::AttributeMap> temp_map;
+      absl::Status status = absl::OkStatus();
+      for (const auto& [name, attributes] :
+           response.value()->attributes().attributes()) {
+        absl::StatusOr<xla::ifrt::AttributeMap> attr_map =
+            xla::ifrt::AttributeMap::FromProto(attributes);
+        if (!attr_map.ok()) {
+          LOG(ERROR) << "Failed to deserialize AttributeMap for key '" << name
+                     << "': " << attr_map.status();
+          status = attr_map.status();
+          break;  // Stop processing on first error
+        }
+        temp_map.insert({name, *std::move(attr_map)});
+      }
+      if (!status.ok()) {
+        mpmd_cost_analysis_response_ = status;
+      } else {
+        mpmd_cost_analysis_response_ = std::move(temp_map);
+      }
+    } else {
+      mpmd_cost_analysis_response_ =
+          tsl::StatusFromProto(response.value()->status());
+    }
+  }
+  return *mpmd_cost_analysis_response_;
 }
 
 char LoadedExecutable::ID = 0;  // NOLINT
