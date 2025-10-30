@@ -33,6 +33,8 @@ class ThunkBufferDebugPass : public ThunkPassInterface {
   enum class Mode {
     kChecksum,
     kFloatChecker,
+    // FIXME: rename
+    kBufferSaver,
   };
 
   explicit ThunkBufferDebugPass(Mode mode) : mode_(mode) {}
