@@ -2598,7 +2598,7 @@ TEST(StreamExecutorGpuClientTest, DmaMapUnmap) {
       tensorflow::down_cast<PjRtStreamExecutorClient*>(gpu_client.get());
   size_t dma_size = 1024;
   size_t alignment = 4096;
-  auto host_dma_ptr = xla::AlignedAlloc(alignment, dma_size);
+  auto host_dma_ptr = tsl::port::AlignedAllocRAII(alignment, dma_size);
   TF_EXPECT_OK(client->DmaMap(host_dma_ptr.get(), dma_size));
   EXPECT_TRUE(client->IsDmaMapped(host_dma_ptr.get(), dma_size));
   EXPECT_FALSE(client->IsDmaMapped(
@@ -2632,7 +2632,7 @@ TEST(StreamExecutorGpuClientTest, MultipleDeviceShareDmaMapping) {
 
   size_t dma_size = 2 * 1024 * 1024;
   size_t alignment = 1024;
-  auto host_dma_ptr = xla::AlignedAlloc(alignment, dma_size);
+  auto host_dma_ptr = tsl::port::AlignedAllocRAII(alignment, dma_size);
   TF_EXPECT_OK(client->DmaMap(host_dma_ptr.get(), dma_size));
 
   auto result = first_buffer->CopyRawToHost(host_dma_ptr.get(), 0, size);
@@ -2740,7 +2740,7 @@ ENTRY main.5 {
 
   size_t dma_size = 4 * 1024;
   size_t alignment = 1024;
-  auto host_dma_ptr = xla::AlignedAlloc(alignment, dma_size);
+  auto host_dma_ptr = tsl::port::AlignedAllocRAII(alignment, dma_size);
   TF_EXPECT_OK(client->DmaMap(host_dma_ptr.get(), dma_size));
   memset(host_dma_ptr.get(), 0, dma_size);
   Shape shape =
