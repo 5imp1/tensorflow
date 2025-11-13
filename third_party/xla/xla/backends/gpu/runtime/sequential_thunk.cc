@@ -126,12 +126,13 @@ void SequentialThunk::ForAllThunksMutable(absl::FunctionRef<void(Thunk*)> fn) {
   }
 }
 
-void SequentialThunk::TransformAllNestedThunks(
+absl::Status SequentialThunk::TransformAllNestedThunks(
     absl::FunctionRef<std::unique_ptr<Thunk>(std::unique_ptr<Thunk>)> fn) {
   for (std::unique_ptr<Thunk>& thunk : thunks_) {
-    thunk->TransformAllNestedThunks(fn);
+    TF_RETURN_IF_ERROR(thunk->TransformAllNestedThunks(fn));
     thunk = fn(std::move(thunk));
   }
+  return absl::OkStatus();
 }
 
 absl::StatusOr<ThunkProto> SequentialThunk::ToProto() const {

@@ -73,7 +73,7 @@ class ConditionalThunk : public Thunk {
 
   void ForAllThunks(absl::FunctionRef<void(const Thunk*)> fn) const override;
   void ForAllThunksMutable(absl::FunctionRef<void(Thunk*)> fn) override;
-  void TransformAllNestedThunks(
+  absl::Status TransformAllNestedThunks(
       absl::FunctionRef<std::unique_ptr<Thunk>(std::unique_ptr<Thunk>)> fn)
       override;
 
